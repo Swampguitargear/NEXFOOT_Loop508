@@ -1,0 +1,135 @@
+name: Build firmware
+on:
+  push:
+    branches: [main, test] # test builds are not published
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  TOOLCHAIN_URL: https://jl-update.oss-cn-shenzhen.aliyuncs.com/jieli-linux-toolchains-20260730.1.tar.xz
+  TOOLCHAIN_SHA256: a1545cddbc451a06bac43eb5cd96d831470c42a97c5c0b1f98879a20fc7647bd
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test_loop508.py
+      - run: python3 tests/test_updater.py
+      - run: pip install --quiet pillow && python3 tools/preview_loop508.py /tmp/preview
+
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NEXFOOT_WORKSPACE: /tmp/nexfoot
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Wine for the vendor packer
+        timeout-minutes: 12
+        run: | # a slow mirror can hang for good, so give up and try again
+          sudo dpkg --add-architecture i386
+          net="-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3"
+          for try in 1 2 3; do
+            if sudo timeout -k 10 60 apt-get $net update -qq &&
+               sudo timeout -k 10 150 apt-get $net install -y -qq --no-install-recommends wine wine32:i386; then exit 0; fi
+            echo "Attempt $try failed"
+            sudo timeout -k 10 60 dpkg --configure -a || true
+          done
+          exit 1
+      - name: Install the official JieLi compiler
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors "$TOOLCHAIN_URL" -o /tmp/tc.tar.xz
+          echo "$TOOLCHAIN_SHA256  /tmp/tc.tar.xz" | sha256sum -c
+          sudo mkdir -p /opt/jieli
+          sudo tar -xJf /tmp/tc.tar.xz -C /opt/jieli --strip-components=1
+      - name: Build
+        run: |
+          ulimit -n 8192
+          wineboot -i >/dev/null 2>&1 || true
+          python3 tools/nexfoot.py check
+          if ! python3 tools/nexfoot.py build --version "loop508-0.1.${{ github.run_number }}" --output dist/firmware.nexfoot --jobs "$(nproc)" > build.log 2>&1; then
+            cat build.log
+            echo "::error::$( (grep -iE 'error|overflow|exceed' build.log | tail -8; tail -12 build.log) | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          fi
+          cat build.log
+          python3 -c "import zipfile; b = zipfile.ZipFile('dist/firmware.nexfoot').read('firmware.bin'); print('::notice::Program space left:', 0x48000 - len(b.rstrip(b'\xff')), 'of', 0x48000 - 0x2000, 'bytes')"
+          python3 tools/nexfoot.py inspect dist/firmware.nexfoot
+          python3 tools/ram_report.py "$(find "$NEXFOOT_WORKSPACE" -name sdk.elf | head -1)" | tee dist/ram.json
+          cp "$NEXFOOT_WORKSPACE/cache/jl-sdk/cpu/bd19/tools/bd19loader.bin" dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/
+          if-no-files-found: error
+
+  updater:
+    needs: [test, firmware]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: dist
+      - name: Package the updater
+        shell: bash
+        run: |
+          mkdir -p data/sdk/cpu/bd19/tools out
+          cp dist/firmware.nexfoot dependencies.lock.json data/
+          cp dist/bd19loader.bin data/sdk/cpu/bd19/tools/
+          cp tools/swamp_logo.h data/
+          pip install --quiet pyinstaller==6.* pillow
+          python tools/updater_window.py icon.ico
+          pyinstaller --onefile --windowed --icon icon.ico --uac-admin --name NEXFOOT-Loop508-Updater --paths tools --hidden-import nexfoot_scsi_windows --add-data "data;data" tools/loop508_updater.py
+          ./dist/NEXFOOT-Loop508-Updater.exe data/firmware.nexfoot --check || { cat updater-check.txt; exit 1; }
+          cp dist/firmware.nexfoot dist/ram.json out/
+          # The same updater as plain scripts, for PCs whose antivirus stops the .exe
+          mkdir -p "plain zip/tools"
+          cp -r data "plain zip/"
+          cp tools/*.py tools/swamp_logo.h "plain zip/tools/"
+          cp tools/windows/* LICENSE NOTICE "plain zip/"
+          (cd "plain zip" && python tools/loop508_updater.py data/firmware.nexfoot --check) || { cat "plain zip/updater-check.txt"; exit 1; }
+          NEXFOOT_TEST=1 cmd //c "plain zip\\START-UPDATER.bat"
+          rm -rf "plain zip/tools/__pycache__"
+          python -c "import shutil; shutil.make_archive('out/NEXFOOT-Loop508-Updater-no-exe', 'zip', 'plain zip')"
+          python - <<'PY'
+          import datetime, hashlib, json, shutil, sys
+          sys.path.insert(0, "tools")
+          from pathlib import Path
+          from nexfoot_package import load_package
+          manifest, _ = load_package(Path("out/firmware.nexfoot"))
+          updater = f"NEXFOOT-Loop508-Updater-{manifest['version']}.exe"
+          shutil.copy("dist/NEXFOOT-Loop508-Updater.exe", Path("out", updater))
+          sha = lambda n: hashlib.sha256(Path("out", n).read_bytes()).hexdigest()
+          Path("out/latest.json").write_text(json.dumps({
+              "version": manifest["version"], "date": datetime.date.today().isoformat(),
+              "updater": updater, "updaterSha256": sha(updater), "firmwareSha256": sha("firmware.nexfoot")}, indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: out/
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: updater
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("out/latest.json"))["version"])')
+          gh release create "$version" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$version" \
+            --notes "Unofficial Loop 508 firmware for the LIVTRA Nexfoot. Not yet confirmed on a real pedal. Install it at your own risk."

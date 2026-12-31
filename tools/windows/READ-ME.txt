@@ -1,0 +1,11 @@
+NEXFOOT Loop 508 updater, without an .exe
+
+1. Install Python from https://www.python.org/downloads/ if you don't have it.
+2. Extract this whole zip.
+3. Double-click START-UPDATER.bat and allow administrator access.
+4. Follow the window. Nothing is written until you press INSTALL.
+
+Everything here is readable text except firmware.nexfoot (the pedal's firmware) and
+bd19loader.bin (the chip maker's loader, which the updater runs on the pedal).
+
+Unofficial firmware, not from LIVTRA. Use it at your own risk.
