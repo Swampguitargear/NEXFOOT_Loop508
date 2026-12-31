@@ -7398,7 +7398,7 @@ static void md400_daw_host_lost(void)
         md400_daw_reset_gestures();
         md400_display_daw_set_waiting(1);
         md400_led_sync();
-        md400_daw_send_cc(MD400_DAW_CC_STATE, 0);
+        md400_daw_send_cc(MD400_DAW_CC_STATE, md400_loop508_on() ? 1 : 0);
     } else {
         md400_daw_leave();
     }

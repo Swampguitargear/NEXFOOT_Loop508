@@ -86,7 +86,7 @@ int main(void)
     IS(update(6, 1), 0); IS(md400_loop508_half, 1); IS(saves, 1); IS(update(6, 1), 0); IS(saves, 1); IS(update(6, 2), MD400_NB_STATUS_BAD_VALUE);
     md400_loop508_half = 0; md400_loop508_load(); IS(md400_loop508_half, 1); IS(mode(1, 5), 0); IS(reply[8], 1);
     /* The app closes, or disappears: waiting again */
-    IS(mode(0, 0), 0); IS(view_waiting, 1); IS(view_active, 1); IS(mode(1, 5), 0); IS(view_waiting, 0);
+    sents = 0; IS(mode(0, 0), 0); IS(count(127, 1), 1); IS(view_waiting, 1); IS(view_active, 1); IS(mode(1, 5), 0); IS(view_waiting, 0);
     run(12000); IS(view_waiting, 1); IS(mode(1, 5), 0); sents = 0;
     /* Hold EDIT for 3 seconds: normal modes; the app cannot pull it back */
     raw_key = 1; run(2800); IS(view_active, 1); run(400); raw_key = 0; run(400); IS(view_active, 0); IS(count(127, 0), 1);
